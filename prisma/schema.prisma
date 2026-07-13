@@ -1,0 +1,181 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Platform {
+  YOUTUBE
+  TIKTOK
+  INSTAGRAM
+}
+
+enum IdeaSource {
+  PRICE_MOVEMENT
+  RELEASE_EVENT
+  COMMUNITY_TREND
+  EVERGREEN
+  MANUAL
+}
+
+enum IdeaStatus {
+  BACKLOG
+  QUEUED
+  PRODUCED
+  REJECTED
+}
+
+enum VideoStatus {
+  QUEUED
+  SCRIPTING
+  VOICEOVER
+  VISUALS
+  RENDERING
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  SCHEDULED
+  UPLOADING
+  PUBLISHED
+  FAILED
+}
+
+model Channel {
+  id               String        @id @default(cuid())
+  name             String
+  platform         Platform
+  // Unter-Nische des Kanals, z. B. "Pokémon TCG", "One Piece TCG", "Sport Cards"
+  niche            String
+  // Tonalität / Stil-Anweisungen, fließen in jeden Skript-Prompt ein
+  promptStyle      String        @default("Locker, enthusiastisch, auf Deutsch. Kurze Sätze. Kein Clickbait ohne Substanz.")
+  language         String        @default("de")
+  voiceId          String?
+  autoApprove      Boolean       @default(false)
+  // Compliance: hartes Tageslimit für Uploads
+  maxUploadsPerDay Int           @default(3)
+  // Wieviele Videos die Pipeline pro Tag für diesen Kanal produziert
+  videosPerDay     Int           @default(1)
+  // Bevorzugte Posting-Zeiten (lokale Serverzeit), z. B. ["09:00","15:00","19:00"]
+  postingTimes     String[]      @default(["10:00", "16:00", "19:00"])
+  privacyStatus    String        @default("public")
+  active           Boolean       @default(true)
+  oauth            OAuthAccount?
+  videos           Video[]
+  createdAt        DateTime      @default(now())
+}
+
+model OAuthAccount {
+  id                String   @id @default(cuid())
+  channelId         String   @unique
+  channel           Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  platform          Platform
+  accessToken       String
+  refreshToken      String?
+  expiresAt         DateTime?
+  scope             String?
+  externalChannelId String?
+  updatedAt         DateTime @updatedAt
+}
+
+model Idea {
+  id             String     @id @default(cuid())
+  title          String
+  // Blickwinkel/Hook-Ansatz; bei Wiederverfilmung ähnlicher Themen muss dieser abweichen
+  angle          String?
+  source         IdeaSource
+  // Rohsignal (Preisdaten, Reddit-Post-Metadaten, Release-Infos ...)
+  signal         Json?
+  score          Float      @default(0)
+  scoreBreakdown Json?
+  // Embedding-Vektor für Duplikat-Erkennung (number[])
+  embedding      Json?
+  status         IdeaStatus @default(BACKLOG)
+  pinned         Boolean    @default(false)
+  producedAt     DateTime?
+  createdAt      DateTime   @default(now())
+  videos         Video[]
+
+  @@index([status, pinned, score])
+}
+
+model Video {
+  id               String           @id @default(cuid())
+  ideaId           String?
+  idea             Idea?            @relation(fields: [ideaId], references: [id], onDelete: SetNull)
+  channelId        String
+  channel          Channel          @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  status           VideoStatus      @default(QUEUED)
+  // Strukturiertes Skript: { hook, scenes: [{ text, imagePrompt, ... }] }
+  script           Json?
+  title            String?
+  description      String?
+  hashtags         String[]         @default([])
+  audioDir         String?
+  videoPath        String?
+  // Stil-Parameter des Renderings, für die 20%-Variationsregel
+  styleFingerprint Json?
+  scheduledAt      DateTime?
+  publishedAt      DateTime?
+  externalId       String?
+  aiDisclosureSet  Boolean          @default(false)
+  error            String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+  metrics          MetricSnapshot[]
+
+  @@index([status, scheduledAt])
+  @@index([channelId, publishedAt])
+}
+
+model MetricSnapshot {
+  id        String   @id @default(cuid())
+  videoId   String
+  video     Video    @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  views     Int      @default(0)
+  likes     Int      @default(0)
+  comments  Int      @default(0)
+  fetchedAt DateTime @default(now())
+
+  @@index([videoId, fetchedAt])
+}
+
+// Preis-Historie beobachteter Karten; Preissprünge werden zu Ideen-Kandidaten
+model PriceSnapshot {
+  id         String   @id @default(cuid())
+  cardKey    String
+  cardName   String
+  game       String
+  source     String
+  price      Float
+  currency   String   @default("EUR")
+  capturedAt DateTime @default(now())
+
+  @@index([cardKey, capturedAt])
+}
+
+// Release- und Event-Kalender: manuell befüllbar + per LLM-Scraping
+model ReleaseEvent {
+  id        String   @id @default(cuid())
+  name      String
+  game      String
+  // "set_release" | "tournament" | "event"
+  type      String   @default("set_release")
+  date      DateTime
+  source    String   @default("manual")
+  url       String?
+  createdAt DateTime @default(now())
+
+  @@unique([name, date])
+  @@index([date])
+}
+
+// Eigene Asset-Bibliothek (Kartenfotos etc.) als Bildquelle
+model Asset {
+  id        String   @id @default(cuid())
+  path      String   @unique
+  tags      String[] @default([])
+  createdAt DateTime @default(now())
+}
